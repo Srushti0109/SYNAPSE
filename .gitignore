@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# SYNAPSE MCP project-specific exclusions
+venv/
+.env
+.env.*
+!.env.example
+__pycache__/
+.pytest_cache/
+*.log
