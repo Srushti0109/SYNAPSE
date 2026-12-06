@@ -1,5 +1,6 @@
 
 import os
+
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -12,24 +13,28 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
 if not GEMINI_API_KEY:
     raise ValueError("GEMINI_API_KEY is missing from .env")
 
-# Create Gemini client with a 30-second request timeout
+
 client = genai.Client(
     api_key=GEMINI_API_KEY,
     http_options=types.HttpOptions(
         timeout=60000,
         retry_options=types.HttpRetryOptions(
-            attempts=1
+            attempts=3
         )
     )
 )
 
 
-
-def generate_response(prompt: str, json_mode: bool = False) -> str:
+def generate_response(
+    prompt: str,
+    json_mode: bool = False,
+    response_schema: dict = None
+) -> str:
     """
     Sends a prompt to Gemini and returns its response.
-    Supports JSON output mode when requested.
+    Supports JSON output mode.
     """
+
     try:
         config = None
 

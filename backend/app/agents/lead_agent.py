@@ -1,13 +1,15 @@
 
 import json
-from app.services.gemini_service import generate_response
+
+from app.services.ai_service import generate_response
 from app.models.agent_plan import AgentPlan
+from app.database.ledger import record_event
 
 
 def create_agent_plan(task: str) -> AgentPlan:
     """
-    Analyses a task and dynamically selects specialist agents.
-    Returns a validated AgentPlan.
+    Analyses a task, dynamically selects specialist agents,
+    and records the generated plan in the Trace Ledger.
     """
 
     prompt = f"""
@@ -45,15 +47,22 @@ def create_agent_plan(task: str) -> AgentPlan:
     response = generate_response(prompt)
 
     try:
-        # Convert Gemini JSON response into Python data
         plan_data = json.loads(response)
 
-        # Validate the plan using our common model
         plan = AgentPlan.model_validate(plan_data)
+
+        # Record the Lead Agent's plan in the Trace Ledger
+        record_event(
+            run_id=plan.run_id,
+            agent_name="Lead Agent",
+            event_type="PLAN_CREATED",
+            content=plan.task_understanding,
+            metadata_json=plan.model_dump_json()
+        )
 
         return plan
 
     except (json.JSONDecodeError, ValueError) as error:
         raise ValueError(
             f"Lead Agent generated an invalid plan: {error}"
-        )
+        ) from error

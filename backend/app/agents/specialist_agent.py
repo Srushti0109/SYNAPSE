@@ -1,5 +1,5 @@
 
-from app.services.gemini_service import generate_response
+from app.services.ai_service import generate_response
 
 
 def run_specialist(agent, task: str, task_understanding: str) -> dict:
@@ -8,49 +8,51 @@ def run_specialist(agent, task: str, task_understanding: str) -> dict:
     """
 
     prompt = f"""
-    You are a specialist AI agent working inside SYNAPSE.
+You are a specialist AI agent working inside SYNAPSE.
 
-    ORIGINAL USER TASK:
-    {task}
+ORIGINAL USER TASK:
+{task}
 
-    TASK UNDERSTANDING:
-    {task_understanding}
+TASK UNDERSTANDING:
+{task_understanding}
 
-    YOUR AGENT NAME:
-    {agent.name}
+YOUR AGENT NAME:
+{agent.name}
 
-    YOUR ROLE:
-    {agent.role}
+YOUR ROLE:
+{agent.role}
 
-    YOUR RESPONSIBILITY:
-    {agent.responsibility}
+YOUR RESPONSIBILITY:
+{agent.responsibility}
 
-    INSTRUCTIONS:
-    1. Focus only on your assigned responsibility.
-    2. Analyse the task carefully.
-    3. Provide clear, useful findings.
-    4. Separate facts from assumptions.
-    5. Do not invent statistics, sources, URLs or evidence.
-    6. Clearly mention information that needs external verification.
-    7. Identify important risks and limitations.
+INSTRUCTIONS:
+1. Focus only on your assigned responsibility.
+2. Analyse the task carefully.
+3. Provide useful, specific findings.
+4. Separate facts from assumptions.
+5. Never invent statistics, sources, URLs or evidence.
+6. Clearly identify claims needing external verification.
+7. Identify important risks and limitations.
+8. Avoid repetition and unnecessary background.
+9. Keep the complete response concise, ideally under 250 words.
 
-    Return your response in this structure:
+Return your response using this structure:
 
-    FINDINGS:
-    Explain your analysis.
+FINDINGS:
+Summarise your analysis.
 
-    KEY CLAIMS:
-    List the important conclusions.
+KEY CLAIMS:
+List the most important conclusions.
 
-    ASSUMPTIONS:
-    Mention any assumptions you made.
+ASSUMPTIONS:
+Mention assumptions made.
 
-    RISKS:
-    Identify potential risks.
+RISKS:
+Identify important risks and limitations.
 
-    INFORMATION NEEDING VERIFICATION:
-    Mention claims that require reliable external sources.
-    """
+INFORMATION NEEDING VERIFICATION:
+List claims requiring reliable external sources.
+"""
 
     response = generate_response(prompt)
 
