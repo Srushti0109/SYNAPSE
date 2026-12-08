@@ -1,11 +1,14 @@
 
 import os
+import re
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from openai import OpenAI
+from ddgs import DDGS
 
 
-# Load environment variables from the project's .env file
+# Load environment variables from the project's .env file.
 load_dotenv()
 
 
@@ -20,16 +23,14 @@ class EvidenceDiscoveryAgent:
             "openai/gpt-oss-120b"
         )
 
-        if not self.api_key:
-            raise ValueError(
-                "GROQ_API_KEY not found in .env file."
-            )
+        # Groq is optional. DDGS can work without a Groq API key.
+        self.client = None
 
-        # Groq uses an OpenAI-compatible API.
-        self.client = OpenAI(
-            api_key=self.api_key,
-            base_url="https://api.groq.com/openai/v1"
-        )
+        if self.api_key:
+            self.client = OpenAI(
+                api_key=self.api_key,
+                base_url="https://api.groq.com/openai/v1"
+            )
 
         self.discovery_records = []
 
@@ -48,7 +49,23 @@ class EvidenceDiscoveryAgent:
                 "Claim must be a non-empty string."
             )
 
-        prompt = f"""
+        print("\n========== EVIDENCE DISCOVERY ==========")
+        print("Agent:", agent_name)
+        print("Claim:", claim)
+
+        groq_error = None
+        ddgs_error = None
+
+        # ----------------------------------------------
+        # PRIMARY: GROQ BROWSER SEARCH
+        # ----------------------------------------------
+
+        if self.client:
+
+            print("Trying primary provider: Groq")
+            print("Model:", self.model)
+
+            prompt = f"""
 You are the Evidence Discovery Agent in SYNAPSE.
 
 Your task is to discover real and relevant online sources
@@ -71,7 +88,7 @@ INSTRUCTIONS:
 5. Do not assume that a source supports the claim.
 6. Include contradictory evidence when relevant.
 7. Explain briefly why each source is relevant.
-8. Return the exact HTTPS URLs of sources found during browsing.
+8. Return exact HTTPS URLs of sources found during browsing.
 9. If no relevant sources are found, say so clearly.
 
 Return your answer using this structure:
@@ -84,52 +101,138 @@ SOURCES:
    URL:
    Relevance:
 
-2. Title:
-   URL:
-   Relevance:
-
 LIMITATIONS:
 Mention information that could not be verified.
 """
 
-        print("\n========== EVIDENCE DISCOVERY ==========")
-        print("Agent:", agent_name)
-        print("Claim:", claim)
-        print("Provider: Groq")
-        print("Model:", self.model)
+            try:
+
+                response = self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": prompt
+                        }
+                    ],
+                    tools=[
+                        {
+                            "type": "browser_search"
+                        }
+                    ],
+                    tool_choice="required",
+                    temperature=1,
+                    max_completion_tokens=4096,
+                    stream=False
+                )
+
+                feedback = (
+                    response.choices[0].message.content
+                )
+
+                if not feedback:
+                    raise RuntimeError(
+                        "Groq returned an empty response."
+                    )
+
+                sources = self.extract_sources(feedback)
+
+                if sources:
+
+                    result = {
+                        "agent_name": agent_name,
+                        "claim": claim,
+                        "status": "sources_found",
+                        "provider": "groq",
+                        "fallback_used": False,
+                        "sources": sources,
+                        "discovery_summary": feedback
+                    }
+
+                    self.discovery_records.append(result)
+                    self.display_result(result)
+
+                    return result
+
+                print(
+                    "Groq returned no usable URLs. "
+                    "Trying DDGS fallback."
+                )
+
+            except Exception as error:
+
+                groq_error = str(error)
+
+                print(
+                    "Groq discovery failed:",
+                    groq_error
+                )
+
+        else:
+
+            groq_error = (
+                "GROQ_API_KEY is unavailable. "
+                "Primary discovery was skipped."
+            )
+
+            print(groq_error)
+
+        # ----------------------------------------------
+        # FALLBACK: DDGS WEB SEARCH
+        # ----------------------------------------------
+
+        print("\nTrying fallback provider: DDGS")
 
         try:
 
-            # Use Groq's built-in browser search.
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": prompt
-                    }
-                ],
-                tools=[
-                    {
-                        "type": "browser_search"
-                    }
-                ],
-                tool_choice="required",
-                temperature=1,
-                max_completion_tokens=4096,
-                stream=False
+            search_results = DDGS().text(
+                claim.strip()[:500],
+                max_results=5
             )
 
-            feedback = (
-                response.choices[0].message.content
+            sources = []
+            seen_urls = set()
+
+            for item in search_results or []:
+
+                if not isinstance(item, dict):
+                    continue
+
+                url = item.get("href", "")
+
+                if not self.is_usable_url(url):
+                    continue
+
+                normalized_url = url.rstrip("/")
+
+                if normalized_url in seen_urls:
+                    continue
+
+                seen_urls.add(normalized_url)
+
+                sources.append({
+                    "title": (
+                        item.get("title")
+                        or "Source discovered by DDGS"
+                    ),
+                    "url": url,
+                    "search_snippet": (
+                        item.get("body") or ""
+                    )
+                })
+
+            summary = (
+                "Groq discovery was unavailable or returned "
+                "no usable URLs. DDGS fallback search was used. "
+                "Search snippets are discovery information only; "
+                "the Evidence Verifier must retrieve and assess "
+                "the actual webpage content."
             )
 
-            if not feedback:
-                raise RuntimeError(
-                    "Groq returned an empty response."
+            if groq_error:
+                summary += (
+                    "\nGroq issue: " + groq_error
                 )
-
-            sources = self.extract_sources(feedback)
 
             result = {
                 "agent_name": agent_name,
@@ -139,38 +242,98 @@ Mention information that could not be verified.
                     if sources
                     else "no_sources_found"
                 ),
+                "provider": "ddgs",
+                "fallback_used": True,
                 "sources": sources,
-                "discovery_summary": feedback
+                "discovery_summary": summary
             }
 
-            self.discovery_records.append(result)
+            if not sources:
+                result["error"] = (
+                    "DDGS search completed but returned "
+                    "no usable HTTPS webpage URLs."
+                )
 
+            self.discovery_records.append(result)
             self.display_result(result)
 
             return result
 
         except Exception as error:
 
+            ddgs_error = str(error)
+
             print(
-                "\nEvidence Discovery failed:",
-                str(error)
+                "DDGS fallback failed:",
+                ddgs_error
             )
 
             result = {
                 "agent_name": agent_name,
                 "claim": claim,
                 "status": "discovery_failed",
+                "provider": None,
+                "fallback_used": True,
                 "sources": [],
                 "discovery_summary": None,
-                "error": str(error)
+                "error": (
+                    "All discovery methods failed. "
+                    "Groq: "
+                    + str(groq_error)
+                    + " | DDGS: "
+                    + ddgs_error
+                )
             }
 
             self.discovery_records.append(result)
+            self.display_result(result)
 
             return result
 
     # --------------------------------------------------
-    # 2. EXTRACT SOURCE URLS FROM GROQ RESPONSE
+    # 2. VALIDATE DISCOVERED URL CANDIDATES
+    # --------------------------------------------------
+
+    def is_usable_url(self, url):
+
+        if not isinstance(url, str):
+            return False
+
+        try:
+
+            parsed = urlparse(url.strip())
+
+            if parsed.scheme.lower() != "https":
+                return False
+
+            if not parsed.hostname:
+                return False
+
+            if parsed.username or parsed.password:
+                return False
+
+            hostname = parsed.hostname.lower()
+
+            if (
+                hostname.endswith(".pdf")
+                or hostname.endswith("google.com")
+                or hostname.endswith("bing.com")
+                or hostname.endswith("duckduckgo.com")
+            ):
+                return False
+
+            # The current Evidence Verifier supports HTML,
+            # not PDF documents.
+            if parsed.path.lower().endswith(".pdf"):
+                return False
+
+            return True
+
+        except (ValueError, AttributeError):
+            return False
+
+    # --------------------------------------------------
+    # 3. EXTRACT SOURCE URLS FROM TEXT
     # --------------------------------------------------
 
     def extract_sources(self, response_text):
@@ -181,9 +344,6 @@ Mention information that could not be verified.
         if not isinstance(response_text, str):
             return sources
 
-        # Extract HTTPS URLs from the browser-search response.
-        import re
-
         urls = re.findall(
             r'https://[^\s<>"\]\)]+',
             response_text
@@ -191,26 +351,27 @@ Mention information that could not be verified.
 
         for url in urls:
 
-            # Remove common trailing punctuation.
             url = url.rstrip(".,;:!?")
 
-            if "google.com/search" in url.lower():
+            if not self.is_usable_url(url):
                 continue
 
-            if url in seen_urls:
+            normalized_url = url.rstrip("/")
+
+            if normalized_url in seen_urls:
                 continue
 
-            seen_urls.add(url)
+            seen_urls.add(normalized_url)
 
             sources.append({
-                "title": "Source discovered by Groq Browser Search",
+                "title": "Source discovered from existing findings",
                 "url": url
             })
 
         return sources
 
     # --------------------------------------------------
-    # 3. DISPLAY DISCOVERY RESULTS
+    # 4. DISPLAY DISCOVERY RESULTS
     # --------------------------------------------------
 
     def display_result(self, result):
@@ -218,6 +379,11 @@ Mention information that could not be verified.
         print("\n--- DISCOVERY RESULT ---")
 
         print("Status:", result["status"])
+        print("Provider:", result.get("provider"))
+        print(
+            "Fallback used:",
+            result.get("fallback_used")
+        )
 
         print(
             "Sources found:",
@@ -227,14 +393,17 @@ Mention information that could not be verified.
         print("\nResearch Summary:")
 
         print(
-            result["discovery_summary"]
+            result.get("discovery_summary")
         )
+
+        if result.get("error"):
+            print("\nError:", result["error"])
 
         print("\nDiscovered Sources:")
 
         if not result["sources"]:
 
-            print("No source URLs found.")
+            print("No usable source URLs found.")
 
         else:
 
@@ -255,12 +424,18 @@ Mention information that could not be verified.
                     source["url"]
                 )
 
+                if source.get("search_snippet"):
+                    print(
+                        "Search snippet:",
+                        source["search_snippet"]
+                    )
+
         print(
             "\n========================================"
         )
 
     # --------------------------------------------------
-    # 4. RETURN ALL DISCOVERY RECORDS
+    # 5. RETURN ALL DISCOVERY RECORDS
     # --------------------------------------------------
 
     def get_records(self):

@@ -37,3 +37,4 @@ openai==3.65.0
 beautifulsoup4==4.15.0
 
 mcp==2.3.0
+ddgs==9.16.1
