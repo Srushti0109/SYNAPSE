@@ -44,7 +44,7 @@ def create_agent_plan(task: str) -> AgentPlan:
     }}
     """
 
-    response = generate_response(prompt)
+    response = generate_response(prompt, json_mode=True)
 
     try:
         plan_data = json.loads(response)
