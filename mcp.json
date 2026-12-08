@@ -1,0 +1,7 @@
+﻿{
+  "mcpServers": {
+    "synapse": {
+      "url": "https://synapse-mcp-oregon.onrender.com/mcp"
+    }
+  }
+}
