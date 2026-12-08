@@ -4,9 +4,6 @@ import json
 from app.services.ai_service import generate_response
 
 
-# Reviewer output structure.
-# Validation is performed in Python instead of sending this schema
-# to Groq's constrained JSON generation.
 REVIEW_SCHEMA = {
     "type": "object",
     "properties": {
@@ -104,17 +101,66 @@ REVIEW_SCHEMA = {
 }
 
 
-def review_specialist_findings(task: str, results: list) -> dict:
+def enforce_approval_consistency(review):
     """
-    Independently reviews specialist findings and identifies
-    unsupported claims, contradictions, missing information,
-    and required corrections.
+    Prevent approval when the Reviewer report itself identifies
+    unresolved critical issues.
+
+    Missing information alone does not automatically prevent approval,
+    because limitations may be disclosed in an otherwise adequate answer.
+    """
+
+    unresolved_categories = [
+        "unsupported_claims",
+        "contradictions",
+        "required_corrections"
+    ]
+
+    has_unresolved_issues = any(
+        review.get(category)
+        for category in unresolved_categories
+    )
+
+    if (
+        review.get("approval_status") == "APPROVED"
+        and has_unresolved_issues
+    ):
+        review = dict(review)
+
+        review["approval_status"] = "NEEDS_REVISION"
+
+        explanation = (
+            " Approval withheld by the consistency safeguard because "
+            "the report still contains unresolved issues."
+        )
+
+        review["overall_assessment"] = (
+            review["overall_assessment"].strip() + explanation
+        )
+
+        print(
+            "Reviewer approval blocked: unresolved issues remain."
+        )
+
+    return review
+
+
+def review_specialist_findings(
+    task: str,
+    results: list,
+    evidence_context: list = None
+) -> dict:
+    """
+    Independently reviews specialist findings and optional evidence context.
+
+    Evidence is advisory input to the Reviewer Agent, not automatic approval.
+    The Reviewer remains the sole authority for APPROVED / NEEDS_REVISION.
     """
 
     review_input = [
         {
-            "agent_name": result["agent_name"],
-            "findings": result["findings"]
+            "agent_name": result.get("agent_name", "Unknown Agent"),
+            "findings": result.get("findings", "")
         }
         for result in results
     ]
@@ -125,18 +171,19 @@ def review_specialist_findings(task: str, results: list) -> dict:
         ensure_ascii=False
     )
 
+    evidence_context = evidence_context or []
+
+    evidence_text = json.dumps(
+        evidence_context,
+        separators=(",", ":"),
+        ensure_ascii=False
+    )
+
     prompt = f"""
 You are the Independent Reviewer Agent of SYNAPSE.
 
-Your job is to challenge specialist findings objectively.
-
-Identify:
-- Unsupported claims
-- Contradictions between specialists
-- Unverified assumptions
-- Incorrect reasoning
-- Missing information
-- Required corrections
+Your job is to challenge specialist findings objectively. You receive specialist
+findings and, when available, a separate evidence-verification report.
 
 ORIGINAL USER TASK:
 {task}
@@ -144,8 +191,29 @@ ORIGINAL USER TASK:
 SPECIALIST FINDINGS:
 {findings_text}
 
-RULES:
+EVIDENCE VERIFICATION CONTEXT:
+{evidence_text}
 
+HOW TO USE THE EVIDENCE CONTEXT:
+1. Treat evidence status and retrieved webpage text as information to inspect, not as automatic proof.
+2. A URL being present or reachable does NOT mean that it supports a claim.
+3. Only source records with status "retrieved" contain successfully retrieved webpage text.
+4. Check each claim_assessment.status. "supported" means the assessment agent judged the retrieved text to support the claim; independently inspect the explanation, excerpt, source content, and limitations.
+5. "contradicted" is a warning that the retrieved content conflicts with the claim.
+6. "inconclusive", "unrelated", "assessment_failed", "unverified", or missing evidence must never be treated as support.
+7. Do not say a claim is verified if its source retrieval failed or its assessment is inconclusive.
+8. If evidence is unavailable, identify the limitation and ask the specialist to qualify the claim rather than inventing evidence.
+9. Evidence context may be empty. Review the specialist findings normally in that case.
+
+IDENTIFY:
+- Unsupported claims
+- Contradictions between specialists
+- Unverified assumptions
+- Incorrect reasoning
+- Missing information
+- Required corrections
+
+RULES:
 1. Never invent evidence, statistics, sources or URLs.
 2. Use the exact specialist names supplied in the findings.
 3. Assign issues to the responsible specialists.
@@ -158,13 +226,11 @@ RULES:
 10. Prioritize important issues and avoid duplicate findings.
 11. Return no more than 5 items in each issue array.
 12. Keep each text field concise, preferably under 25 words.
+13. Do not treat the evidence assessment model's opinion as infallible; assess the supplied source text and limitations.
+14. If unsupported claims, unresolved contradictions, or required corrections remain, return NEEDS_REVISION.
 
 OUTPUT REQUIREMENTS:
-
-Return ONLY one valid JSON object.
-
-The JSON object must contain exactly these six keys:
-
+Return ONLY one valid JSON object with exactly these six keys:
 1. overall_assessment
 2. unsupported_claims
 3. contradictions
@@ -172,8 +238,7 @@ The JSON object must contain exactly these six keys:
 5. required_corrections
 6. approval_status
 
-The required structure is:
-
+Required structure:
 {{
     "overall_assessment": "Short assessment",
     "unsupported_claims": [],
@@ -202,18 +267,11 @@ Each required_corrections item must contain:
 - agents_responsible (array)
 
 Use empty arrays when a category has no issues.
-
 approval_status must be exactly APPROVED or NEEDS_REVISION.
-
 Do not include Markdown fences or any text outside the JSON object.
 """
 
-    # Initial reviewer call.
-    # Use JSON mode without sending a constrained JSON schema to Groq.
-    response = generate_response(
-        prompt,
-        json_mode=True
-    )
+    response = generate_response(prompt, json_mode=True)
 
     nested_schemas = {
         "unsupported_claims": [
@@ -272,10 +330,10 @@ Do not include Markdown fences or any text outside the JSON object.
                 for field in nested_schemas
             )
 
-            valid_status = (
-                review.get("approval_status")
-                in ["APPROVED", "NEEDS_REVISION"]
-            )
+            valid_status = review.get("approval_status") in [
+                "APPROVED",
+                "NEEDS_REVISION"
+            ]
 
             valid_assessment = (
                 isinstance(review.get("overall_assessment"), str)
@@ -290,32 +348,33 @@ Do not include Markdown fences or any text outside the JSON object.
 
                     for item in review[category]:
 
-                        if not isinstance(item, dict):
-                            nested_fields_valid = False
-                            break
-
-                        if set(item.keys()) != set(fields):
+                        if (
+                            not isinstance(item, dict)
+                            or set(item.keys()) != set(fields)
+                        ):
                             nested_fields_valid = False
                             break
 
                         for field in fields:
+
                             if field in [
                                 "agents_responsible",
                                 "agents_involved"
                             ]:
-                                if not isinstance(item[field], list):
-                                    nested_fields_valid = False
-                                    break
-                                if not all(
-                                    isinstance(name, str)
-                                    for name in item[field]
+
+                                if (
+                                    not isinstance(item[field], list)
+                                    or not all(
+                                        isinstance(name, str)
+                                        for name in item[field]
+                                    )
                                 ):
                                     nested_fields_valid = False
                                     break
-                            else:
-                                if not isinstance(item[field], str):
-                                    nested_fields_valid = False
-                                    break
+
+                            elif not isinstance(item[field], str):
+                                nested_fields_valid = False
+                                break
 
                         if not nested_fields_valid:
                             break
@@ -340,7 +399,12 @@ Do not include Markdown fences or any text outside the JSON object.
                 and nested_fields_valid
                 and valid_item_limits
             ):
+
+                # Deterministic approval consistency safeguard.
+                review = enforce_approval_consistency(review)
+
                 print("Reviewer report successfully validated.")
+
                 return review
 
             print("Reviewer response has missing or invalid fields.")
@@ -356,11 +420,19 @@ Do not include Markdown fences or any text outside the JSON object.
 
                 repair_prompt = f"""
 Your previous reviewer response did not follow the required JSON structure.
+Correct it using the SAME original task, specialist findings, and evidence context below.
+Do not ignore evidence limitations or treat failed/inconclusive evidence as support.
 
-Correct the previous reviewer report.
+ORIGINAL TASK:
+{task}
+
+SPECIALIST FINDINGS:
+{findings_text}
+
+EVIDENCE VERIFICATION CONTEXT:
+{evidence_text}
 
 Return ONLY one valid JSON object with exactly these six keys:
-
 - overall_assessment
 - unsupported_claims
 - contradictions
@@ -369,7 +441,6 @@ Return ONLY one valid JSON object with exactly these six keys:
 - approval_status
 
 Required structure:
-
 {{
     "overall_assessment": "Short assessment",
     "unsupported_claims": [],
@@ -380,19 +451,14 @@ Required structure:
 }}
 
 Every nested object must contain all required fields.
-
-Use exact specialist names.
-Agent name fields must be arrays of strings.
-Use empty arrays when there are no issues.
-Return no more than 5 items per issue array.
-Keep text concise.
-Do not invent findings.
-Do not automatically approve.
-Determine approval_status independently.
+Use exact specialist names. Agent name fields must be arrays of strings.
+Use empty arrays when there are no issues. Return no more than 5 items per issue array.
+Keep text concise. Do not invent findings. Do not automatically approve.
+If unsupported claims, unresolved contradictions, or required corrections remain,
+approval_status MUST be NEEDS_REVISION.
 
 Missing fields: {missing_fields}
 Extra fields: {extra_fields}
-
 PREVIOUS RESPONSE:
 {json.dumps(review, ensure_ascii=False)}
 """
@@ -410,7 +476,6 @@ PREVIOUS RESPONSE:
 
             retry_prompt = f"""
 Return a valid reviewer report as one JSON object.
-
 Use exactly these six keys:
 - overall_assessment
 - unsupported_claims
@@ -420,19 +485,24 @@ Use exactly these six keys:
 - approval_status
 
 Use the required nested fields for each category.
-Use empty arrays when there are no issues.
-Use exact specialist names.
-Do not invent findings or automatically approve.
-Keep the report concise.
+Use empty arrays when there are no issues. Use exact specialist names.
+Do not invent findings or automatically approve. Keep the report concise.
 Do not include Markdown fences or text outside the JSON object.
-
 Determine approval_status independently.
+
+If unsupported claims, unresolved contradictions, or required corrections remain,
+approval_status MUST be NEEDS_REVISION.
 
 ORIGINAL TASK:
 {task}
 
 SPECIALIST FINDINGS:
 {findings_text}
+
+EVIDENCE VERIFICATION CONTEXT:
+{evidence_text}
+
+Failed, inconclusive, unrelated, or missing evidence must not be treated as support.
 """
 
             response = generate_response(
@@ -448,3 +518,57 @@ SPECIALIST FINDINGS:
         )
 
     raise ValueError("Reviewer validation failed.")
+
+
+if __name__ == "__main__":
+
+    from app.agents.lead_agent import create_agent_plan
+    from app.agents.agent_manager import run_specialist_team
+
+    task = """
+    Analyse whether an Indian startup should expand
+    its electric vehicle business into rural markets.
+    """
+
+    print("STEP 1: Creating specialist team...")
+
+    plan = create_agent_plan(task)
+
+    print("\nSTEP 2: Executing specialist team...")
+
+    results = run_specialist_team(
+        plan=plan,
+        task=task
+    )
+
+    print("\nSTEP 3: Reviewer examining specialist findings...")
+
+    review = review_specialist_findings(
+        task=task,
+        results=results
+    )
+
+    print("\n" + "=" * 50)
+    print("INDEPENDENT REVIEW REPORT")
+    print("=" * 50)
+
+    print("\nOverall Assessment:")
+    print(review["overall_assessment"])
+
+    print("\nUnsupported Claims:")
+    for item in review["unsupported_claims"]:
+        print(f"- {item}")
+
+    print("\nContradictions:")
+    for item in review["contradictions"]:
+        print(f"- {item}")
+
+    print("\nMissing Information:")
+    for item in review["missing_information"]:
+        print(f"- {item}")
+
+    print("\nRequired Corrections:")
+    for item in review["required_corrections"]:
+        print(f"- {item}")
+
+    print("\nApproval Status:", review["approval_status"])

@@ -32,3 +32,8 @@ typing_extensions==4.16.0
 urllib3==2.8.0
 uvicorn==0.55.0
 websockets==17.4
+
+openai==3.65.0
+beautifulsoup4==4.15.0
+
+mcp==2.3.0

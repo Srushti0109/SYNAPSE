@@ -1,4 +1,3 @@
-
 import json
 import os
 
@@ -17,7 +16,6 @@ def normalize_agent_name(name):
 
 def get_specialist_feedback(agent_name, review):
     """Extract only the reviewer feedback assigned to a specialist."""
-
     feedback = {
         "unsupported_claims": [],
         "contradictions": [],
@@ -60,13 +58,8 @@ def get_specialist_feedback(agent_name, review):
 
 def revise_specialist_findings(task, result, review, round_number):
     """Ask a specialist to revise findings using its assigned feedback."""
-
     agent_name = result["agent_name"]
-
-    specialist_feedback = get_specialist_feedback(
-        agent_name,
-        review
-    )
+    specialist_feedback = get_specialist_feedback(agent_name, review)
 
     prompt = f"""
 You are {agent_name}, working as a specialist inside SYNAPSE.
@@ -107,7 +100,6 @@ CORRECTION ROUND:
 {round_number}
 
 Return revised findings using these headings:
-
 FINDINGS:
 KEY CLAIMS:
 ASSUMPTIONS:
@@ -128,10 +120,7 @@ UNRESOLVED ISSUES:
         provider=revision_provider
     )
 
-    print(
-        f"Revision provider: {revision_provider}"
-    )
-
+    print(f"Revision provider: {revision_provider}")
     print(
         f"Revised findings length for {agent_name}: "
         f"{len(revised_findings)} characters"
@@ -147,7 +136,6 @@ UNRESOLVED ISSUES:
 
 def record_review_failure(run_id, error, stage, correction_round=None):
     """Record a failed review without treating it as approval."""
-
     if run_id:
         metadata = {
             "status": "REVIEW_UNAVAILABLE",
@@ -167,10 +155,16 @@ def record_review_failure(run_id, error, stage, correction_round=None):
         )
 
 
-def run_correction_loop(task, results, run_id=None):
-    """Review specialist findings and coordinate correction rounds."""
+def run_correction_loop(task, results, run_id=None, evidence_context=None):
+    """
+    Review findings and coordinate up to two correction rounds.
 
+    The same evidence_context is supplied to the initial review and every
+    follow-up review so the Reviewer can reassess revised claims against
+    the evidence discovered for this run.
+    """
     current_results = results
+    evidence_context = evidence_context or []
     correction_rounds = 0
 
     print("\nSTEP 1: Initial independent review...")
@@ -178,24 +172,19 @@ def run_correction_loop(task, results, run_id=None):
     try:
         review = review_specialist_findings(
             task=task,
-            results=current_results
+            results=current_results,
+            evidence_context=evidence_context
         )
-
     except Exception as error:
         print(f"Initial review unavailable: {error}")
-
-        record_review_failure(
-            run_id=run_id,
-            error=error,
-            stage="INITIAL_REVIEW"
-        )
-
+        record_review_failure(run_id, error, "INITIAL_REVIEW")
         return {
             "results": current_results,
             "review": None,
             "correction_rounds": correction_rounds,
             "approval_status": "REVIEW_UNAVAILABLE",
             "status": "REVIEW_UNAVAILABLE",
+            "evidence_context": evidence_context,
             "error": str(error)
         }
 
@@ -216,15 +205,12 @@ def run_correction_loop(task, results, run_id=None):
         review["approval_status"] == "NEEDS_REVISION"
         and correction_rounds < MAX_CORRECTION_ROUNDS
     ):
-
         correction_rounds += 1
-
         print(f"\nStarting correction round {correction_rounds}...")
 
         revised_results = []
 
         for result in current_results:
-
             specialist_feedback = get_specialist_feedback(
                 result["agent_name"],
                 review
@@ -240,7 +226,6 @@ def run_correction_loop(task, results, run_id=None):
                     f"Skipping {result['agent_name']}: "
                     "No assigned corrections."
                 )
-
                 revised_results.append(result)
                 continue
 
@@ -253,19 +238,13 @@ def run_correction_loop(task, results, run_id=None):
                     review=review,
                     round_number=correction_rounds
                 )
-
             except Exception as error:
                 print(f"Specialist revision failed: {error}")
-
-                # Preserve revisions completed earlier in this round.
                 revised_results.append(result)
 
-                # Preserve all remaining original results too.
                 processed_names = {
-                    item["agent_name"]
-                    for item in revised_results
+                    item["agent_name"] for item in revised_results
                 }
-
                 for remaining_result in current_results:
                     if remaining_result["agent_name"] not in processed_names:
                         revised_results.append(remaining_result)
@@ -291,6 +270,7 @@ def run_correction_loop(task, results, run_id=None):
                     "correction_rounds": correction_rounds,
                     "approval_status": "EXECUTION_INCOMPLETE",
                     "status": "EXECUTION_INCOMPLETE",
+                    "evidence_context": evidence_context,
                     "error": str(error)
                 }
 
@@ -307,35 +287,32 @@ def run_correction_loop(task, results, run_id=None):
                 )
 
             revised_results.append(revised_result)
-
             print(f"Completed revision: {result['agent_name']}")
 
         current_results = revised_results
-
         print("\nReviewer checking revised findings...")
 
         try:
             review = review_specialist_findings(
                 task=task,
-                results=current_results
+                results=current_results,
+                evidence_context=evidence_context
             )
-
         except Exception as error:
             print(f"Follow-up review unavailable: {error}")
-
             record_review_failure(
                 run_id=run_id,
                 error=error,
                 stage="REVIEW_AFTER_CORRECTION",
                 correction_round=correction_rounds
             )
-
             return {
                 "results": current_results,
                 "review": None,
                 "correction_rounds": correction_rounds,
                 "approval_status": "REVIEW_UNAVAILABLE",
                 "status": "REVIEW_UNAVAILABLE",
+                "evidence_context": evidence_context,
                 "error": str(error)
             }
 
@@ -361,5 +338,6 @@ def run_correction_loop(task, results, run_id=None):
         "review": review,
         "correction_rounds": correction_rounds,
         "approval_status": review["approval_status"],
-        "status": "COMPLETED"
+        "status": "COMPLETED",
+        "evidence_context": evidence_context
     }
