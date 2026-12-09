@@ -1,0 +1,109 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+}
+
+/* Codex subtle dot matrix overlay */
+.codex-dot-grid {
+  background-image: radial-gradient(rgba(234, 179, 68, 0.22) 1px, transparent 1px);
+  background-size: 64px 64px;
+}
+
+/* Orchestra subtle technical grid */
+.orchestra-grid {
+  background-image:
+    linear-gradient(to right, rgba(56, 82, 136, 0.12) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(56, 82, 136, 0.12) 1px, transparent 1px);
+  background-size: 38px 38px;
+}
+
+/* Animated flowing dashes / particles along SVG connector paths */
+@keyframes flowParticles {
+  0% {
+    stroke-dashoffset: 240;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes flowPulse {
+  0%,
+  100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes blinkCursor {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes floatSpark {
+  0%,
+  100% {
+    transform: translateY(0px) scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translateY(-6px) scale(1.25);
+    opacity: 0.95;
+  }
+}
+
+.animate-flow-particles {
+  stroke-dasharray: 4 22;
+  animation: flowParticles 2.6s linear infinite;
+}
+
+.animate-flow-particles-reverse {
+  stroke-dasharray: 3 26;
+  animation: flowParticles 3.2s linear infinite reverse;
+}
+
+.animate-flow-pulse {
+  animation: flowPulse 2.8s ease-in-out infinite;
+}
+
+.animate-cursor {
+  animation: blinkCursor 1s step-end infinite;
+}
+
+.animate-spark {
+  animation: floatSpark 3.6s ease-in-out infinite;
+}
+
+/* Custom sleek dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.2);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.35);
+}
